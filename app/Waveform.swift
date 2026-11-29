@@ -10,6 +10,12 @@ func timeText(_ s: Double, tenths: Bool = true) -> String {
     return h > 0 ? String(format: "%d:%02d:", h, m % 60) + sec : "\(m):" + sec
 }
 
+/// a time to the millisecond
+func timeExact(_ s: Double) -> String {
+    let ms = Int((max(0, s) * 1000).rounded())
+    return String(format: "%d:%02d.%03d", ms / 60000, ms / 1000 % 60, ms % 1000)
+}
+
 struct WaveView: View {
     static let ruler: CGFloat = 22
     @ObservedObject var player: Player

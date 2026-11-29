@@ -349,12 +349,7 @@ enum Decoded {
 
     static func hash(_ url: URL, _ format: AVAudioCommonFormat, _ list: EditList?) throws -> (String, Int64) {
         var sha = SHA256(), frames: Int64 = 0
-        try stream(url, format, list) { b in
-            let a = b.audioBufferList.pointee.mBuffers
-            let bytes = Int(b.frameLength) * Int(b.format.streamDescription.pointee.mBytesPerFrame)
-            if let p = a.mData { sha.update(bufferPointer: UnsafeRawBufferPointer(start: p, count: bytes)) }
-            frames += Int64(b.frameLength)
-        }
+        try stream(url, format, list) { b in feed(&sha, b); frames += Int64(b.frameLength) }
         return (sha.finalize().map { String(format: "%02x", $0) }.joined(), frames)
     }
 
@@ -375,13 +370,26 @@ enum Decoded {
     }
     static func common(_ depth: (Int, Bool)) -> AVAudioCommonFormat { depth.1 ? (depth.0 > 32 ? .pcmFormatFloat64 : .pcmFormatFloat32) : .pcmFormatInt32 }
 
-    /// writes the kept frames into a new file with these settings, then reads it back and compares every sample
+    /// writes the kept frames into a new file with these settings, then reads it back and compares every sample with what
+    /// was given to the writer. One decoding pass: a lossy decoder (AAC noise filling) need not give the same floats twice.
     static func encode(_ source: URL, _ list: EditList, to out: URL, settings: [String: Any], format: AVAudioCommonFormat) throws {
+        var sha = SHA256(), frames: Int64 = 0
         try autoreleasepool {
             let w = try AVAudioFile(forWriting: out, settings: settings, commonFormat: format, interleaved: true)
-            try stream(source, format, list) { try w.write(from: $0) }
+            try stream(source, format, list) { b in
+                try w.write(from: b)
+                feed(&sha, b); frames += Int64(b.frameLength)
+            }
         }                                   // the writer is closed here
-        try check(source, list, out, format)
+        let want = sha.finalize().map { String(format: "%02x", $0) }.joined()
+        let got = try hash(out, format, nil)
+        guard frames == list.length, got.1 == list.length else { throw SaveError("check failed: \(got.1) frames written, \(list.length) expected") }
+        guard want == got.0 else { throw SaveError("check failed: the written samples differ from the decoded ones") }
+    }
+
+    private static func feed(_ sha: inout SHA256, _ b: AVAudioPCMBuffer) {
+        let bytes = Int(b.frameLength) * Int(b.format.streamDescription.pointee.mBytesPerFrame)
+        if let p = b.audioBufferList.pointee.mBuffers.mData { sha.update(bufferPointer: UnsafeRawBufferPointer(start: p, count: bytes)) }
     }
 
     static func check(_ source: URL, _ list: EditList, _ out: URL, _ format: AVAudioCommonFormat) throws {
@@ -569,8 +577,8 @@ enum Saver {
                 guard Loader.run(ff, ["-v", "error", "-nostdin", "-y", "-i", "file:" + extra.path, "-i", "file:" + s.readURL.path,
                                       "-map", "0:a:0", "-map", "1:v?", "-c", "copy", "-map_metadata", "1", "-map_chapters", "-1",
                                       "-disposition:v", "attached_pic", "-f", "ipod", "file:" + temp.path]) else { throw SaveError("the tags could not be carried over") }
-                try Decoded.check(s.readURL, list, temp, .pcmFormatInt32)
             }
+            try Decoded.check(s.readURL, list, temp, .pcmFormatInt32)        // lossless: against a second, separate reading
         case .exportOnly:
             let f = try AVAudioFile(forReading: s.readURL)
             guard need < 4_200_000_000 else { throw SaveError("too large for a WAV file") }

@@ -70,6 +70,21 @@ enum EditTests {
          AVLinearPCMIsFloatKey: float, AVLinearPCMIsBigEndianKey: big, AVLinearPCMIsNonInterleaved: false]
     }
 
+    static func floats(_ d: Data) -> [Float] { d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) } }
+    /// a steady tone as AAC (a noise signal makes the AAC decoder fill with random noise)
+    static func tone(_ url: URL) throws {
+        try autoreleasepool {
+            let w = try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48000.0, AVNumberOfChannelsKey: 2])
+            let b = AVAudioPCMBuffer(pcmFormat: w.processingFormat, frameCapacity: AVAudioFrameCount(frames))!
+            b.frameLength = AVAudioFrameCount(frames)
+            for i in 0..<frames {
+                let v = Float(sin(Double(i) * 0.0287979) * 0.5)
+                b.floatChannelData![0][i] = v; b.floatChannelData![1][i] = v
+            }
+            try w.write(from: b)
+        }
+    }
+
     static func le(_ v: UInt64, _ n: Int) -> Data {
         var d = Data()
         for i in 0..<n { d.append(UInt8((v >> UInt64(8 * i)) & 255)) }
@@ -247,7 +262,7 @@ enum EditTests {
 
             // lossy: never in place, Save As WAV holds what the decoder gives
             let aac = dir.appendingPathComponent("lossy.m4a")
-            try make(aac, [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48000.0, AVNumberOfChannelsKey: 2], 32, float: true)
+            try tone(aac)
             let s = try source(aac), bytes = try Data(contentsOf: aac)
             check("AAC is export only", !s.kind.inPlace, "\(s.kind)")
             let short = EditList(length: try AVAudioFile(forReading: aac).length).removing(2000..<9000)
@@ -259,7 +274,11 @@ enum EditTests {
             try Saver.save(s, short, to: wav, keep: keep)
             let before = try decode(aac, .pcmFormatFloat32), after = try decode(wav, .pcmFormatFloat32)
             var want = before.0; want.removeSubrange(2000 * before.1..<9000 * before.1)
-            check("Save As WAV from AAC: the decoded samples", after.0 == want, "")
+            // two separate decodings of AAC need not agree to the last bit: compared as sound
+            let x = floats(after.0), y = floats(want)
+            var worst: Float = 0
+            for i in 0..<min(x.count, y.count) { worst = max(worst, abs(x[i] - y[i])) }
+            check("Save As WAV from AAC: the decoded samples", x.count == y.count && worst < 0.001, "worst \(worst)")
 
             // Save As keeps the source
             let a = dir.appendingPathComponent("source.wav"), copy = dir.appendingPathComponent("copy.wav")

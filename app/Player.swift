@@ -431,7 +431,7 @@ final class Player: ObservableObject {
         let at = Int64(head.frame)
         apply(next, playhead: playing && at >= r.upperBound ? at - removed : playing && at < r.lowerBound ? at : r.lowerBound, selection: nil)
         let moved = (r.lowerBound - s.lowerBound) + (s.upperBound - r.upperBound)
-        note = "removed \(timeText(Double(removed) / rate, tenths: false)).\(String(format: "%03d", Int(Double(removed) / rate * 1000) % 1000))"
+        note = "removed \(timeExact(Double(removed) / rate))"
             + (moved > 0 ? " · ZERO kept \(moved) samples at the edges" : "")
     }
 

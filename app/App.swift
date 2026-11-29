@@ -6,7 +6,7 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-let VERSION = 6
+let VERSION = 7
 let APP_NAME = "Sound Player (Mantra)"
 let RELEASES = URL(string: "https://github.com/markoboskoauroville/SOUND_PLAYER/releases/latest")!
 
@@ -34,7 +34,7 @@ struct Root: View {
         }
         .padding(.horizontal, 16).padding(.bottom, 12)
         .ignoresSafeArea(.container, edges: .top)          // the top row sits in the hidden title bar, beside the traffic lights
-        .frame(minWidth: 640, idealWidth: 820, maxWidth: .infinity, minHeight: 540, idealHeight: 620, maxHeight: .infinity)
+        .frame(minWidth: 640, idealWidth: 820, maxWidth: .infinity, minHeight: 580, idealHeight: 620, maxHeight: .infinity)
         .background(Ink.ground)
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Ink.green, lineWidth: dropping ? 3 : 0).padding(2))
         .environment(\.colorScheme, .dark)
@@ -153,7 +153,7 @@ struct FileRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("info")
                     if p.dirty {
-                        Text("unsaved: \(timeText(Double(p.edits.sourceLength - p.length) / p.rate)) removed · \(p.saveSource?.kind.promise ?? "")")
+                        Text("unsaved: \(timeExact(Double(p.edits.sourceLength - p.length) / p.rate)) removed · \(p.saveSource?.kind.promise ?? "")")
                             .font(.system(size: 11, design: .monospaced)).foregroundStyle(Ink.amber)
                             .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("unsaved")
                     }
@@ -205,7 +205,7 @@ struct WavePanel: View {
                         }
                     }
                 }
-                .frame(minHeight: 150, maxHeight: .infinity)
+                .frame(minHeight: 130, maxHeight: .infinity)
                 ScrollStrip(zoom: zoom, head: p.head)
                 HStack(spacing: 8) {
                     WordKey(word: "DELETE", id: "delete", enabled: p.canDelete, help: "Cut the selection out (Delete or Backspace)") { p.delete() }
@@ -229,7 +229,7 @@ struct WavePanel: View {
     var hint: String {
         if let sel = p.selection {
             let a = Double(sel.lowerBound) / p.rate, b = Double(sel.upperBound) / p.rate
-            return "selected \(timeText(a)) to \(timeText(b)) (\(String(format: "%.3f", b - a)) s) · Delete cuts it · L loops it · Esc clears"
+            return "selected \(timeExact(a)) to \(timeExact(b)) (\(String(format: "%.3f", b - a)) s) · Delete cuts it · L loops it · Esc clears"
         }
         return "drag: select · click: move the playhead · ruler: scrub · scroll or pinch: zoom · sideways: move"
     }
@@ -396,7 +396,7 @@ struct Footer: View {
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         buildMenu()
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 580),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 620),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = APP_NAME
         window.isReleasedWhenClosed = false
@@ -405,7 +405,7 @@ struct Footer: View {
         let host = NSHostingView(rootView: Root(p: player))
         host.sizingOptions = []
         window.contentView = host
-        window.contentMinSize = NSSize(width: 640, height: 500)
+        window.contentMinSize = NSSize(width: 640, height: 580)
         oneTitle()
         window.center()
         window.setFrameAutosaveName("main")
