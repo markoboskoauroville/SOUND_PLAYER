@@ -5,7 +5,7 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-let VERSION = 1
+let VERSION = 2
 let APP_NAME = "Sound Player (Mantra)"
 let RELEASES = URL(string: "https://github.com/markoboskoauroville/SOUND_PLAYER/releases/latest")!
 
@@ -331,7 +331,7 @@ struct Footer: View {
 }
 
 // ---------------------------------------------------------------- the app
-final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+@MainActor final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     lazy var player: Player = { Loader.clean(); return Player() }()
     private var window: NSWindow!
     private var keys: Any?
