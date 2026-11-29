@@ -8,6 +8,15 @@
 import Foundation
 import AVFoundation
 import CryptoKit
+import AudioToolbox
+
+extension AVAudioFile {
+    /// the file's own format, copied while the format object is certainly alive
+    var asbd: AudioStreamBasicDescription {
+        let format = fileFormat
+        return withExtendedLifetime(format) { format.streamDescription.pointee }
+    }
+}
 
 enum SaveKind: Equatable {
     case pcm(String)            // "wav", "aiff", "caf"
@@ -354,7 +363,7 @@ enum Decoded {
         if case .flac(let b) = kind { return (b, false) }
         if case .alac(let b) = kind { return (b, false) }
         guard let f = try? AVAudioFile(forReading: url) else { return (32, true) }
-        let d = f.fileFormat.streamDescription.pointee
+        let d = f.asbd
         if d.mFormatID == kAudioFormatLinearPCM {
             return (Int(d.mBitsPerChannel), d.mFormatFlags & kAudioFormatFlagIsFloat != 0)
         }
@@ -400,6 +409,33 @@ enum Flac {
         guard out.first?.0 == 0, out[0].1.count >= 34 else { throw SaveError("FLAC without its stream information") }
         return File(blocks: out, audio: at)
     }
+    /// CoreAudio's FLAC encoder at exactly 16 or 24 bits (AVAudioFile always makes 24)
+    static func encode(_ source: URL, _ list: EditList, to out: URL, bits: Int, rate: Double, channels: Int) throws {
+        let common: AVAudioCommonFormat = bits == 16 ? .pcmFormatInt16 : .pcmFormatInt32
+        var target = AudioStreamBasicDescription(mSampleRate: rate, mFormatID: kAudioFormatFLAC, mFormatFlags: bits == 16 ? 1 : 3,
+                                                 mBytesPerPacket: 0, mFramesPerPacket: 0, mBytesPerFrame: 0,
+                                                 mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 0, mReserved: 0)
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        _ = AudioFormatGetProperty(kAudioFormatProperty_FormatInfo, 0, nil, &size, &target)
+        var ref: ExtAudioFileRef?
+        let made = ExtAudioFileCreateWithURL(out as CFURL, kAudioFileFLACType, &target, nil, AudioFileFlags.eraseFile.rawValue, &ref)
+        guard made == noErr, let file = ref else { throw SaveError("the FLAC encoder would not start (\(made))") }
+        var closed = false
+        defer { if !closed { ExtAudioFileDispose(file) } }
+        guard let format = AVAudioFormat(commonFormat: common, sampleRate: rate, channels: AVAudioChannelCount(channels), interleaved: true)
+        else { throw SaveError("FLAC: \(channels) channels") }
+        var client = format.streamDescription.pointee
+        let set = ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat, size, &client)
+        guard set == noErr else { throw SaveError("the FLAC encoder refused the samples (\(set))") }
+        try Decoded.stream(source, common, list) { b in
+            let st = ExtAudioFileWrite(file, b.frameLength, b.audioBufferList)
+            guard st == noErr else { throw SaveError("writing FLAC failed (\(st))") }
+        }
+        closed = true
+        let end = ExtAudioFileDispose(file)
+        guard end == noErr else { throw SaveError("closing FLAC failed (\(end))") }
+    }
+
     static func bits(_ f: File) -> Int {
         let s = f.blocks[0].body, i = s.startIndex
         return Int(((s[i + 12] & 1) << 4) | (s[i + 13] >> 4)) + 1
@@ -443,9 +479,9 @@ enum Saver {
             return .exportOnly("this \(ext.uppercased()) is not plain PCM: it is not overwritten, SAVE AS WAV writes the decoded sound")
         }
         if magic == "fLaC", let f = try? Flac.read(url), [16, 24].contains(Flac.bits(f)) { return .flac(Flac.bits(f)) }
-        if ext == "m4a" && file.fileFormat.streamDescription.pointee.mFormatID == kAudioFormatAppleLossless {
+        if ext == "m4a" && file.asbd.mFormatID == kAudioFormatAppleLossless {
             let a = AVURLAsset(url: url)
-            let flags = file.fileFormat.streamDescription.pointee.mFormatFlags
+            let flags = file.asbd.mFormatFlags
             if a.tracks(withMediaType: .audio).count == 1, a.tracks(withMediaType: .video).isEmpty, flags == 1 || flags == 3 {
                 return .alac(flags == 1 ? 16 : 24)
             }
@@ -462,6 +498,14 @@ enum Saver {
         let y = (try? b.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier
         if let x = x, let y = y { return x.isEqual(y) }
         return false
+    }
+
+    /// tags of his own (title, artist, cover...), not the encoder's own notes
+    static func hasTags(_ url: URL) -> Bool {
+        AVURLAsset(url: url).metadata.contains { item in
+            let id = item.identifier?.rawValue ?? ""
+            return !(item.commonKey == .commonKeySoftware || id.hasSuffix("too") || id.contains("iTunSMPB") || id.contains("Encoding"))
+        }
     }
 
     static func toTrash(_ u: URL) throws { try FileManager.default.trashItem(at: u, resultingItemURL: nil) }
@@ -509,14 +553,13 @@ enum Saver {
             else { throw SaveError("check failed: the written samples differ from the original") }
         case .flac(let bits):
             let f = try AVAudioFile(forReading: s.readURL)
-            try Decoded.encode(s.readURL, list, to: extra, settings: [AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: f.fileFormat.sampleRate,
-                AVNumberOfChannelsKey: channels, AVEncoderBitDepthHintKey: bits, AVLinearPCMBitDepthKey: bits], format: .pcmFormatInt32)
+            try Flac.encode(s.readURL, list, to: extra, bits: bits, rate: f.fileFormat.sampleRate, channels: channels)
             try Flac.splice(encoded: extra, original: s.readURL, to: temp)
             guard Flac.bits(try Flac.read(temp)) == bits else { throw SaveError("check failed: the bit depth changed") }
             try Decoded.check(s.readURL, list, temp, .pcmFormatInt32)
         case .alac(let bits):
             let f = try AVAudioFile(forReading: s.readURL)
-            let tags = !AVURLAsset(url: s.readURL).metadata.isEmpty
+            let tags = hasTags(s.readURL)
             if tags && Loader.ffmpeg == nil { throw SaveError("its tags can only be kept with ffmpeg, which is not on this Mac: SAVE AS WAV") }
             let encoded = Loader.ffmpeg == nil ? temp : extra
             try Decoded.encode(s.readURL, list, to: encoded, settings: [AVFormatIDKey: kAudioFormatAppleLossless, AVSampleRateKey: f.fileFormat.sampleRate,

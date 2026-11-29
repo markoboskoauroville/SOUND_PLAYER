@@ -173,7 +173,7 @@ enum EditTests {
             for (name, bits, float) in [("s16.wav", 16, false), ("s24.wav", 24, false), ("s32.wav", 32, false), ("f32.wav", 32, true)] {
                 try make(dir.appendingPathComponent(name), pcm(bits, float: float), bits, float: float)
                 overwrite(name, .pcm("wav"), float ? .pcmFormatFloat32 : .pcmFormatInt32)
-                let bitsAfter = try AVAudioFile(forReading: dir.appendingPathComponent(name)).fileFormat.streamDescription.pointee.mBitsPerChannel
+                let bitsAfter = try AVAudioFile(forReading: dir.appendingPathComponent(name)).asbd.mBitsPerChannel
                 check("\(name) depth", Int(bitsAfter) == bits, "\(bitsAfter)")
             }
             try make(dir.appendingPathComponent("s24.aiff"), pcm(24, big: true), 24, float: false)
@@ -204,8 +204,9 @@ enum EditTests {
             // FLAC with a tag
             for bits in [16, 24] {
                 let name = "s\(bits).flac", u = dir.appendingPathComponent(name), plain = dir.appendingPathComponent("plain\(bits).flac")
-                try make(plain, [AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: 48000.0, AVNumberOfChannelsKey: 2,
-                                 AVEncoderBitDepthHintKey: bits, AVLinearPCMBitDepthKey: bits], bits, float: false)
+                let from = dir.appendingPathComponent("from\(bits).wav")
+                try make(from, pcm(bits), bits, float: false)
+                try Flac.encode(from, EditList(length: Int64(frames)), to: plain, bits: bits, rate: 48000, channels: 2)
                 let f = try Flac.read(plain)
                 check("\(name) made with \(bits) bits", Flac.bits(f) == bits, "\(Flac.bits(f))")
                 let comment = le(6, 4) + Data("mantra".utf8) + le(1, 4) + le(10, 4) + Data("TITLE=Raga".utf8)
@@ -227,6 +228,8 @@ enum EditTests {
                 let name = "alac\(bits).m4a"
                 try make(dir.appendingPathComponent(name), [AVFormatIDKey: kAudioFormatAppleLossless, AVSampleRateKey: 48000.0,
                          AVNumberOfChannelsKey: 2, AVEncoderBitDepthHintKey: bits], bits, float: false)
+                let tags = AVURLAsset(url: dir.appendingPathComponent(name)).metadata.compactMap { $0.identifier?.rawValue }
+                print("note \(name) carries \(tags)")
                 overwrite(name, .alac(bits), .pcmFormatInt32)
             }
             if let ff = Loader.ffmpeg {
