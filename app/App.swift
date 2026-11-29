@@ -1,11 +1,12 @@
-// Sound Player (Mantra): open a sound file, see its waveform, play it. Files are only read, never changed.
+// Sound Player (Mantra): open a sound file, see its waveform, play it, cut parts out without losing quality.
+// A file is changed only by SAVE (Saver.swift).
 // The window is Sound Recorder's: a dark ground, rounded panels, its slider, its meter, its waveform
 // (Shared.swift, Waveform.swift).
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-let VERSION = 3
+let VERSION = 4
 let APP_NAME = "Sound Player (Mantra)"
 let RELEASES = URL(string: "https://github.com/markoboskoauroville/SOUND_PLAYER/releases/latest")!
 
@@ -33,16 +34,45 @@ struct Root: View {
         }
         .padding(.horizontal, 16).padding(.bottom, 12)
         .ignoresSafeArea(.container, edges: .top)          // the top row sits in the hidden title bar, beside the traffic lights
-        .frame(minWidth: 640, idealWidth: 820, maxWidth: .infinity, minHeight: 500, idealHeight: 580, maxHeight: .infinity)
+        .frame(minWidth: 640, idealWidth: 820, maxWidth: .infinity, minHeight: 540, idealHeight: 620, maxHeight: .infinity)
         .background(Ink.ground)
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Ink.green, lineWidth: dropping ? 3 : 0).padding(2))
         .environment(\.colorScheme, .dark)
         .focusEffectDisabled()
+        .onChange(of: p.dirty) { for w in NSApp.windows where w.title == APP_NAME { w.isDocumentEdited = p.dirty } }
         .onDrop(of: [UTType.fileURL], isTargeted: $dropping) { items in
             guard let i = items.first(where: { $0.canLoadObject(ofClass: URL.self) }) else { return false }
             _ = i.loadObject(ofClass: URL.self) { u, _ in if let u = u { DispatchQueue.main.async { p.open(u) } } }
             return true
         }
+    }
+}
+
+@MainActor func savePanel(_ s: SaveSource) -> URL? {
+    let o = NSSavePanel()
+    let own = s.kind.extensions
+    o.allowedContentTypes = ([own.first, "wav"].compactMap { $0 }).compactMap { UTType(filenameExtension: $0) }
+    o.directoryURL = s.url.deletingLastPathComponent()
+    let ext = own.contains(s.url.pathExtension.lowercased()) ? s.url.pathExtension : own.first ?? "wav"
+    o.nameFieldStringValue = s.url.deletingPathExtension().lastPathComponent + " (cut)." + ext
+    o.isExtensionHidden = false
+    o.canSelectHiddenExtension = false
+    o.message = s.kind.inPlace ? "Save the cut sound as a new file (lossless)" : s.kind.promise
+    return o.runModal() == .OK ? o.url : nil
+}
+
+@MainActor func unsavedQuestion(_ p: Player) -> Unsaved {
+    let a = NSAlert()
+    let inPlace = p.saveSource?.kind.inPlace ?? false
+    a.messageText = "Save the cuts in \(p.source?.lastPathComponent ?? "this file")?"
+    a.informativeText = inPlace ? "Save writes over the file; the previous version goes to the Trash." : (p.saveSource?.kind.promise ?? "")
+    a.addButton(withTitle: inPlace ? "Save" : "Save As…")
+    a.addButton(withTitle: "Cancel")
+    a.addButton(withTitle: "Don't Save")
+    switch a.runModal() {
+    case .alertFirstButtonReturn: return .save
+    case .alertThirdButtonReturn: return .discard
+    default: return .cancel
     }
 }
 
@@ -80,13 +110,15 @@ struct WordKey: View {
     let word: String, id: String
     var enabled = true
     var on = false
+    var large = false
     let help: String
     let action: () -> Void
     @State private var over = false
     var body: some View {
-        Text(word).font(.system(size: 11, weight: .bold, design: .monospaced))
+        Text(word).font(.system(size: large ? 17 : 11, weight: .bold, design: .monospaced))
             .foregroundStyle(!enabled ? Ink.grey.opacity(0.5) : over ? Ink.amber : on ? Ink.green : Ink.text)
-            .padding(.horizontal, 10).frame(height: 26)
+            .lineLimit(1).fixedSize()
+            .padding(.horizontal, large ? 13 : 10).frame(height: 26)
             .background(RoundedRectangle(cornerRadius: 7).fill(Ink.tile.opacity(enabled ? 1 : 0.4)))
             .contentShape(Rectangle())
             .onHover { over = $0 }
@@ -115,15 +147,30 @@ struct FileRow: View {
                         .foregroundStyle(p.loaded ? Ink.text : Ink.dim)
                         .lineLimit(1).truncationMode(.middle).help(p.source?.path ?? "")
                         .accessibilityIdentifier("name")
-                    Text(p.error ?? (p.busy ? "opening…" : p.loaded ? p.info : "wav · aiff · mp3 · m4a · flac · caf · mkv"))
+                    Text(p.error ?? (p.busy ? "opening…" : p.note ?? (p.loaded ? p.info : "wav · aiff · mp3 · m4a · flac · caf · mkv")))
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(p.error != nil ? Ink.amber : Ink.dim)
+                        .foregroundStyle(p.error != nil ? Ink.amber : p.note != nil ? Ink.green : Ink.dim)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("info")
+                    if p.dirty {
+                        Text("unsaved: \(timeText(Double(p.edits.sourceLength - p.length) / p.rate)) removed · \(p.saveSource?.kind.promise ?? "")")
+                            .font(.system(size: 11, design: .monospaced)).foregroundStyle(Ink.amber)
+                            .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("unsaved")
+                    }
                 }
                 Spacer(minLength: 8)
-                Text(p.folderText).font(.system(size: 11, design: .monospaced)).foregroundStyle(Ink.dim).fixedSize()
-                    .help("This file's place among the sound files of its folder")
+                if p.dirty {
+                    // SAVE appears with the first cut and goes when nothing is unsaved
+                    if p.saveSource?.kind.inPlace == true {
+                        WordKey(word: "SAVE", id: "save", enabled: !p.saving, on: true, help: "Write over the file (⌘S); the previous version goes to the Trash") { p.save() }
+                        WordKey(word: "SAVE AS", id: "save-as", enabled: !p.saving, help: "Save as a new file (⇧⌘S)") { p.saveAs() }
+                    } else {
+                        WordKey(word: "SAVE AS WAV", id: "save-as", enabled: !p.saving, on: true, help: p.saveSource?.kind.promise ?? "") { p.saveAs() }
+                    }
+                } else {
+                    Text(p.folderText).font(.system(size: 11, design: .monospaced)).foregroundStyle(Ink.dim).fixedSize()
+                        .help("This file's place among the sound files of its folder")
+                }
                 WordKey(word: "OPEN", id: "open", help: "Open a sound file (⌘O), or drop one on the window") { openPanel(p) }
                 Menu {
                     if p.recent.isEmpty { Text("Nothing yet") }
@@ -161,27 +208,30 @@ struct WavePanel: View {
                 .frame(minHeight: 150, maxHeight: .infinity)
                 ScrollStrip(zoom: zoom, head: p.head)
                 HStack(spacing: 8) {
-                    Text(hint).font(.system(size: 10, design: .monospaced)).foregroundStyle(Ink.dim)
-                        .fixedSize(horizontal: false, vertical: true)
+                    WordKey(word: "DELETE", id: "delete", enabled: p.canDelete, help: "Cut the selection out (Delete or Backspace)") { p.delete() }
+                    WordKey(word: "UNDO", id: "undo", enabled: !p.undos.isEmpty && !p.saving, help: "Undo (⌘Z)") { p.undo() }
+                    WordKey(word: "REDO", id: "redo", enabled: !p.redos.isEmpty && !p.saving, help: "Redo (⇧⌘Z)") { p.redo() }
+                    WordKey(word: "ZERO", id: "zero", enabled: p.loaded, on: p.snap,
+                            help: "Green: the edges of a cut move inward, at most 10 ms and never outside the selection, to a zero crossing, so the join does not click. No sample is changed.") { p.toggleSnap() }
                     Spacer(minLength: 8)
-                    Text(zoom.factor > 1.05 ? String(format: "%.1f×", zoom.factor) : "")
+                    Text(zoom.factor > 1.05 ? (zoom.factor < 100 ? String(format: "%.1f×", zoom.factor) : String(format: "%.0f×", zoom.factor)) : "")
                         .font(.system(size: 11, design: .monospaced)).foregroundStyle(Ink.text).fixedSize()
-                    WordKey(word: "−", id: "zoom-out", enabled: p.loaded && zoom.factor > 1.001, help: "Zoom out (−, or scroll)") { zoom.zoom(0.5, at: anchor) }
-                    WordKey(word: "+", id: "zoom-in", enabled: p.loaded && zoom.length > zoom.minimum + 1, help: "Zoom in (+, scroll, or pinch)") { zoom.zoom(2, at: anchor) }
+                    WordKey(word: "−", id: "zoom-out", enabled: p.loaded && zoom.factor > 1.001, large: true, help: "Zoom out (−, scroll, pinch)") { zoom.step(0.5, playhead: p.head.frame) }
+                    WordKey(word: "+", id: "zoom-in", enabled: p.loaded && zoom.length > zoom.minimum + 0.5, large: true, help: "Zoom in round the pointer or the playhead (+, scroll, pinch)") { zoom.step(2, playhead: p.head.frame) }
                     WordKey(word: "FIT", id: "zoom-fit", enabled: p.loaded && zoom.factor > 1.001, help: "The whole file (0)") { zoom.fit() }
                 }
+                Text(hint).font(.system(size: 10, design: .monospaced)).foregroundStyle(Ink.dim)
+                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(10)
         }
     }
-    /// the playhead stays where it is while the buttons zoom
-    var anchor: Double {
-        let a = (p.head.frame - zoom.start) / zoom.length
-        return a >= 0 && a <= 1 ? a : 0.5
-    }
     var hint: String {
-        if let s = p.selection { return "selection \(timeText(Double(s.lowerBound) / p.rate)) to \(timeText(Double(s.upperBound) / p.rate)) · Esc clears it" }
-        return "click or drag: jump · drag the ruler or ⇧-drag: loop a part · scroll: zoom, sideways: move"
+        if let sel = p.selection {
+            let a = Double(sel.lowerBound) / p.rate, b = Double(sel.upperBound) / p.rate
+            return "selected \(timeText(a)) to \(timeText(b)) (\(String(format: "%.3f", b - a)) s) · Delete cuts it · L loops it · Esc clears"
+        }
+        return "drag: select · click: move the playhead · ruler: scrub · scroll or pinch: zoom · sideways: move"
     }
 }
 
@@ -296,7 +346,7 @@ struct OutputRow: View {
                     VolumeSlider(label: "Volume", value: (p.volumeDB - Player.sliderLow) / -Player.sliderLow,
                                  set: { p.setVolume(Player.sliderLow - min(max($0, 0), 1) * Player.sliderLow) }).frame(height: 16)
                         .help("The player's own volume; the Mac's volume keys move the output as always")
-                    Level(head: p.head, mono: p.peaks.channels == 1).frame(height: 11)
+                    Level(head: p.head, mono: p.channels == 1).frame(height: 11)
                 }
                 .frame(minWidth: 120)
                 VStack(alignment: .trailing, spacing: 3) {
@@ -325,14 +375,20 @@ struct Footer: View {
                 .onTapGesture { NSWorkspace.shared.open(RELEASES) }
                 .axButton("Version \(VERSION)", id: "version") { NSWorkspace.shared.open(RELEASES) }
             Spacer()
-            Text("Space play · ←→ 5 s · ↑↓ file · L loop · I O loop ends").font(.system(size: 10, design: .monospaced)).foregroundStyle(Ink.dim)
+            Text("Space play · ⌫ delete · ⌘Z undo · ⌘S save · +− zoom · L loop").font(.system(size: 10, design: .monospaced)).foregroundStyle(Ink.dim)
         }
     }
 }
 
 // ---------------------------------------------------------------- the app
-@MainActor final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
-    lazy var player: Player = { Loader.clean(); return Player() }()
+@MainActor final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation, NSWindowDelegate {
+    lazy var player: Player = {
+        Loader.clean()
+        let p = Player()
+        p.askUnsaved = { [unowned p] in MainActor.assumeIsolated { unsavedQuestion(p) } }
+        p.chooseDestination = { s in MainActor.assumeIsolated { savePanel(s) } }
+        return p
+    }()
     private var window: NSWindow!
     private var keys: Any?
     private let recentMenu = NSMenu(title: "Open Recent")
@@ -376,12 +432,13 @@ struct Footer: View {
     }
 
     private func key(_ e: NSEvent) -> NSEvent? {
-        guard e.window === window, e.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return e }
+        guard e.window === window, !player.saving, e.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return e }
         let shift = e.modifierFlags.contains(.shift)
         switch e.keyCode {
         case 49: if !e.isARepeat { player.toggle() }
         case 36, 76: player.stop()
         case 53: if player.selection == nil { return e }; player.clearSelection()
+        case 51, 117: player.delete()
         case 123: player.skip(shift ? -1 : -5)
         case 124: player.skip(shift ? 1 : 5)
         case 126: player.step(-1)
@@ -392,8 +449,8 @@ struct Footer: View {
             case "i": player.markIn()
             case "o": player.markOut()
             case "s": player.stop()
-            case "+", "=": player.zoom.zoom(2, at: 0.5)
-            case "-", "_": player.zoom.zoom(0.5, at: 0.5)
+            case "+", "=": player.zoom.step(2, playhead: player.head.frame)
+            case "-", "_": player.zoom.step(0.5, playhead: player.head.frame)
             case "0": player.zoom.fit()
             case "[": player.stepSpeed(-1)
             case "]": player.stepSpeed(1)
@@ -416,7 +473,16 @@ struct Footer: View {
         file.addItem(withTitle: "Open…", action: #selector(openFile), keyEquivalent: "o").target = self
         let r = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: ""); r.submenu = recentMenu; recentMenu.delegate = self; file.addItem(r)
         file.addItem(.separator())
+        file.addItem(withTitle: "Save", action: #selector(saveFile), keyEquivalent: "s").target = self
+        file.addItem(withTitle: "Save As…", action: #selector(saveFileAs), keyEquivalent: "S").target = self
+        file.addItem(.separator())
         file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let edit = sub("Edit")
+        edit.addItem(withTitle: "Undo", action: #selector(undoCut), keyEquivalent: "z").target = self
+        edit.addItem(withTitle: "Redo", action: #selector(redoCut), keyEquivalent: "Z").target = self
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Delete Selection", action: #selector(deleteSelection), keyEquivalent: "").target = self
+        edit.addItem(withTitle: "Select All", action: #selector(selectEverything), keyEquivalent: "a").target = self
         let win = sub("Window")
         win.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         win.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
@@ -434,6 +500,38 @@ struct Footer: View {
     @objc private func openFile() { openPanel(player) }
     @objc private func openRecent(_ i: NSMenuItem) { if let p = i.representedObject as? String { player.open(URL(fileURLWithPath: p)) } }
 
+    @objc private func saveFile() { player.save() }
+    @objc private func saveFileAs() { player.saveAs() }
+    @objc private func undoCut() { player.undo() }
+    @objc private func redoCut() { player.redo() }
+    @objc private func deleteSelection() { player.delete() }
+    @objc private func selectEverything() { player.selectAll() }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(saveFile): return player.dirty && !player.saving
+        case #selector(saveFileAs): return player.loaded && !player.saving
+        case #selector(undoCut): return !player.undos.isEmpty && !player.saving
+        case #selector(redoCut): return !player.redos.isEmpty && !player.saving
+        case #selector(deleteSelection): return player.canDelete
+        case #selector(selectEverything): return player.loaded
+        default: return true
+        }
+    }
+
+    // closing the window, ✕ and Quit all go one way, and unsaved cuts are asked about first
+    func windowShouldClose(_ w: NSWindow) -> Bool { NSApp.terminate(nil); return false }
+    func applicationShouldTerminate(_ s: NSApplication) -> NSApplication.TerminateReply {
+        if player.saving { NSSound.beep(); return .terminateCancel }
+        guard player.dirty else { return .terminateNow }
+        var answered = false
+        var now = true
+        player.guardUnsaved {
+            // after Don't Save this runs at once; after Save it runs when the file is written
+            if now { answered = true } else { NSApp.terminate(nil) }
+        }
+        now = false
+        return answered ? .terminateNow : .terminateCancel
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ n: Notification) { player.pause(); Loader.clean() }
 }
@@ -446,7 +544,7 @@ enum Main {
         let a = CommandLine.arguments
         if a.contains("--selftest") { exit(SelfTest.run() ? 0 : 1) }
         if let i = a.firstIndex(of: "--shot"), i + 1 < a.count {
-            // the window drawn off screen into a PNG, never shown, no sound: --shot <png> [width] [height] [file | empty]
+            // the window drawn off screen into a PNG, never shown, no sound: --shot <png> [width] [height] [file | empty | cut]
             let w = i + 2 < a.count ? Double(a[i + 2]) ?? 820 : 820, h = i + 3 < a.count ? Double(a[i + 3]) ?? 580 : 580
             exit(shot(a[i + 1], w, h, i + 4 < a.count ? a[i + 4] : nil) ? 0 : 1)
         }
@@ -464,9 +562,11 @@ enum Main {
         let p = Player(live: false)
         if file != "empty" {
             do {
-                let url = try file.map { URL(fileURLWithPath: $0) } ?? SelfTest.demo()
+                let named = file == "cut" || file == "zoom" ? nil : file
+                let url = try named.map { URL(fileURLWithPath: $0) } ?? SelfTest.demo()
                 p.take(try Loader.open(url), sync: true)
-                p.pose(at: 0.43, selection: 0.34, 0.62)
+                p.pose(cut: file == "cut")
+                if file == "zoom" { p.zoom.zoom(p.zoom.total / 160, at: 0.46) }
             } catch { print(error); return false }
         }
         let v = NSHostingView(rootView: Root(p: p))

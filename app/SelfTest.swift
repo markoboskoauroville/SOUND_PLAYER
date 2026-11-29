@@ -107,6 +107,7 @@ enum SelfTest {
         } catch {
             check("no error", false, "\(error)")
         }
+        EditTests.run { name, good, detail in check(name, good, detail) }
         print(ok ? "ALL PASS" : "SOME FAILED")
         return ok
     }

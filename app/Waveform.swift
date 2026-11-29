@@ -16,27 +16,26 @@ struct WaveView: View {
     @ObservedObject var peaks: Peaks
     @ObservedObject var head: Head
     @ObservedObject var zoom: Zoom
-    @State private var drag: (from: Double, to: Double, select: Bool)?
+    /// a press on the ruler moves the playhead; on the waveform it selects (a press without a drag moves the playhead)
+    @State private var drag: Drag?
+    struct Drag { var anchor: Double; var to: Double; let x: CGFloat; let scrub: Bool; var moved: Bool }
 
     var body: some View {
         GeometryReader { g in
             ZStack {
                 Canvas { c, size in draw(c, size) }
-                if player.loaded { WaveMouse(
-                    down: { x, y, shift in
-                        let f = frame(x, g.size.width)
-                        drag = (f, f, shift || y < Self.ruler)
-                    },
-                    moved: { x in if drag != nil { drag!.to = frame(x, g.size.width) } },
-                    up: { x in
-                        guard let d = drag else { return }
-                        drag = nil
-                        let to = frame(x, g.size.width)
-                        // a drag of a few points is a click: seek; a real drag on the ruler (or with Shift) selects
-                        if d.select && abs(to - d.from) / zoom.length * g.size.width > 4 { player.select(d.from, to) } else { player.seek(to) }
-                    },
-                    zoomBy: { k, x in zoom.zoom(k, at: Double(x / max(1, g.size.width))) },
-                    scrollBy: { dx in zoom.scroll(Double(-dx / max(1, g.size.width)) * zoom.length) }) }
+                if player.loaded {
+                    WaveMouse(
+                        down: { x, y, shift in down(x, y, shift, g.size.width) },
+                        moved: { x in moved(x, g.size.width) },
+                        up: { x in up(x, g.size.width) },
+                        hover: { p in
+                            zoom.hover = p.map { Double(min(max(0, $0.x / max(1, g.size.width)), 1)) }
+                            return p.map { $0.y >= Self.ruler && edge(at: $0.x, g.size.width) != nil } ?? false
+                        },
+                        zoomBy: { k, x in zoom.zoom(k, at: Double(x / max(1, g.size.width))) },
+                        scrollBy: { dx in zoom.scroll(Double(-dx / max(1, g.size.width)) * zoom.length) })
+                }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Waveform")
@@ -49,64 +48,135 @@ struct WaveView: View {
     private func frame(_ x: CGFloat, _ w: CGFloat) -> Double {
         min(max(0, zoom.start + Double(x / max(1, w)) * zoom.length), zoom.total)
     }
+    private func at(_ f: Double, _ w: CGFloat) -> CGFloat { CGFloat((f - zoom.start) / zoom.length) * w }
+    /// the selection's edge under the pointer: the frame of the OTHER edge, which then stays
+    private func edge(at x: CGFloat, _ w: CGFloat) -> Double? {
+        guard let s = player.selection else { return nil }
+        let a = abs(x - at(Double(s.lowerBound), w)), b = abs(x - at(Double(s.upperBound), w))
+        guard min(a, b) <= 5 else { return nil }
+        return Double(a < b ? s.upperBound : s.lowerBound)
+    }
+    private func down(_ x: CGFloat, _ y: CGFloat, _ shift: Bool, _ w: CGFloat) {
+        let f = frame(x, w)
+        if y < Self.ruler { drag = Drag(anchor: f, to: f, x: x, scrub: true, moved: false); player.seek(f) }
+        else if let other = edge(at: x, w) { drag = Drag(anchor: other, to: f, x: x, scrub: false, moved: true) }
+        else if shift {
+            let a = player.selection.map { s in abs(f - Double(s.lowerBound)) > abs(f - Double(s.upperBound)) ? Double(s.lowerBound) : Double(s.upperBound) } ?? head.frame
+            drag = Drag(anchor: a, to: f, x: x, scrub: false, moved: true)
+        } else { drag = Drag(anchor: f, to: f, x: x, scrub: false, moved: false) }
+    }
+    private func moved(_ x: CGFloat, _ w: CGFloat) {
+        guard drag != nil else { return }
+        // dragging past an edge of the view scrolls it
+        if x < 0 { zoom.scroll(Double(x / max(1, w)) * zoom.length * 0.3) } else if x > w { zoom.scroll(Double((x - w) / max(1, w)) * zoom.length * 0.3) }
+        drag!.to = frame(x, w)
+        if abs(x - drag!.x) > 3 { drag!.moved = true }
+        if drag!.scrub { head.frame = min(drag!.to, Double(max(0, player.length - 1))) }
+    }
+    private func up(_ x: CGFloat, _ w: CGFloat) {
+        guard let d = drag else { return }
+        drag = nil
+        let to = frame(x, w)
+        if d.scrub { player.seek(to) }
+        else if d.moved { player.select(d.anchor, to) }
+        else { player.clearSelection(); player.seek(to) }
+    }
 
     private func draw(_ c: GraphicsContext, _ size: CGSize) {
         c.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 8), with: .color(Ink.well))
         guard player.loaded, peaks.channels > 0 else { return }
         let w = size.width, top = Self.ruler
-        func x(_ f: Double) -> CGFloat { CGFloat((f - zoom.start) / zoom.length) * w }
+        func x(_ f: Double) -> CGFloat { at(f, w) }
         // the selection under everything
         var sel: (Double, Double)? = player.selection.map { (Double($0.lowerBound), Double($0.upperBound)) }
-        if let d = drag, d.select, abs(x(d.to) - x(d.from)) > 4 { sel = (min(d.from, d.to), max(d.from, d.to)) }
-        let selInk = player.loop || drag != nil ? Ink.amber : Ink.grey
+        if let d = drag, !d.scrub, d.moved { sel = (min(d.anchor, d.to), max(d.anchor, d.to)) }
         if let s = sel {
             let a = max(0, x(s.0)), b = min(w, x(s.1))
             if b > a {
-                c.fill(Path(CGRect(x: a, y: top, width: b - a, height: size.height - top)), with: .color(selInk.opacity(0.18)))
-                c.fill(Path(CGRect(x: a, y: 0, width: b - a, height: top)), with: .color(selInk.opacity(0.45)))
+                c.fill(Path(CGRect(x: a, y: top, width: b - a, height: size.height - top)), with: .color(Ink.amber.opacity(0.22)))
+                c.fill(Path(CGRect(x: a, y: 0, width: b - a, height: top)), with: .color(Ink.amber.opacity(0.45)))
             }
             for edge in [x(s.0), x(s.1)] where edge >= 0 && edge <= w {
-                c.fill(Path(CGRect(x: min(edge, w - 1), y: 0, width: 1, height: size.height)), with: .color(selInk))
+                c.fill(Path(CGRect(x: min(edge, w - 1), y: 0, width: 1, height: size.height)), with: .color(Ink.amber))
+                c.fill(Path(roundedRect: CGRect(x: min(max(0, edge - 3), w - 6), y: top + 2, width: 6, height: 14), cornerRadius: 2), with: .color(Ink.amber))
             }
         }
         // the ruler: a round step that leaves room for the numbers
         let secs = zoom.length / player.rate
-        let steps: [Double] = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600]
-        let step = steps.first { $0 / secs * Double(w) >= 76 } ?? 3600
-        var t = (zoom.start / player.rate / step).rounded(.up) * step
-        while t <= (zoom.start + zoom.length) / player.rate + 0.000001 {
-            let px = x(t * player.rate)
+        let steps: [Double] = [0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600]
+        let step = steps.first { $0 / secs * Double(w) >= 84 } ?? 3600
+        var n = (zoom.start / player.rate / step).rounded(.up)
+        while n * step <= (zoom.start + zoom.length) / player.rate + 0.000001 {
+            let t = n * step, px = x(t * player.rate)
             c.fill(Path(CGRect(x: px, y: top - 6, width: 1, height: 6)), with: .color(Ink.dim))
-            let label = timeText(t + 0.0001, tenths: step < 1)
-            if px + 56 < w { c.draw(Text(label).font(.system(size: 10, design: .monospaced)).foregroundColor(Ink.dim), at: CGPoint(x: px + 4, y: top / 2 - 1), anchor: .leading) }
-            t += step
+            let label: String
+            if step < 0.1 {
+                let whole = Int(t + 0.00001)
+                label = "\(whole / 60):" + String(format: step < 0.001 ? "%07.4f" : "%06.3f", t - Double(whole / 60 * 60))
+            } else { label = timeText(t + 0.0001, tenths: step < 1) }
+            if px + 62 < w { c.draw(Text(label).font(.system(size: 10, design: .monospaced)).foregroundColor(Ink.dim), at: CGPoint(x: px + 4, y: top / 2 - 1), anchor: .leading) }
+            n += 1
         }
         c.fill(Path(CGRect(x: 0, y: top - 0.5, width: w, height: 1)), with: .color(Ink.line))
         // the lanes: one per channel, a small gap between left and right
-        let gap: CGFloat = 6, n = peaks.channels
-        let lane = (size.height - top - gap * CGFloat(n - 1)) / CGFloat(n)
+        let gap: CGFloat = 6, lanes = peaks.channels
+        let lane = (size.height - top - gap * CGFloat(lanes - 1)) / CGFloat(lanes)
         let column: CGFloat = 2, played = x(head.frame)
         let cols = Int(w / column), per = zoom.length / Double(max(1, cols))
-        for ch in 0..<n {
+        let close = per < Double(Peaks.base)          // closer than the waveform data: the samples themselves
+        let first = Int64(zoom.start)
+        let last = min(player.length, Int64((zoom.start + zoom.length).rounded(.up)) + 1)
+        let raw = close && last > first ? player.samples(first..<last) : []
+        for ch in 0..<lanes {
             let mid = top + CGFloat(ch) * (lane + gap) + lane / 2
             c.fill(Path(CGRect(x: 0, y: mid - 0.5, width: w, height: 1)), with: .color(Ink.line))
             var before = Path(), after = Path()
             let usable = max(1, lane / 2 - 4)
-            for i in 0..<cols {
-                let a = zoom.start + Double(i) * per
-                if a >= Double(peaks.blocks * Peaks.base) { break }
-                let h = max(0.75, CGFloat(min(peaks.max(ch, a, a + per), 1)) * usable)
-                let r = CGRect(x: CGFloat(i) * column, y: mid - h, width: column * 0.7, height: 2 * h)
-                if r.minX < played { before.addRect(r) } else { after.addRect(r) }
+            if close, ch < raw.count, per <= 1.5 {
+                // a line from sample to sample, with dots when there is room
+                let dots = zoom.length < Double(w) / 6
+                var prev: CGPoint?
+                for (i, v) in raw[ch].enumerated() {
+                    let q = CGPoint(x: x(Double(first) + Double(i)), y: mid - CGFloat(max(-1, min(v, 1))) * usable)
+                    let left = q.x < played
+                    if let p = prev { if left { before.move(to: p); before.addLine(to: q) } else { after.move(to: p); after.addLine(to: q) } }
+                    if dots { if left { before.addEllipse(in: CGRect(x: q.x - 1.5, y: q.y - 1.5, width: 3, height: 3)) } else { after.addEllipse(in: CGRect(x: q.x - 1.5, y: q.y - 1.5, width: 3, height: 3)) } }
+                    prev = q
+                }
+                c.stroke(before, with: .color(Ink.green), lineWidth: 1.2)
+                c.stroke(after, with: .color(Ink.grey), lineWidth: 1.2)
+            } else {
+                for i in 0..<cols {
+                    let a = zoom.start + Double(i) * per
+                    if a >= Double(player.length) { break }
+                    var lo: CGFloat, hi: CGFloat
+                    if close {
+                        guard ch < raw.count else { break }
+                        let s = max(0, Int(a) - Int(first)), e = min(raw[ch].count, max(s + 1, Int(a + per) - Int(first)))
+                        guard s < e else { break }
+                        let part = raw[ch][s..<e]
+                        lo = CGFloat(max(-1, part.min() ?? 0)); hi = CGFloat(min(1, part.max() ?? 0))
+                    } else {
+                        hi = CGFloat(min(player.level(ch, a, a + per), 1)); lo = -hi
+                    }
+                    let y0 = mid - hi * usable, y1 = mid - lo * usable
+                    let r = CGRect(x: CGFloat(i) * column, y: y0, width: column * 0.7, height: max(1.5, y1 - y0))
+                    if r.minX < played { before.addRect(r) } else { after.addRect(r) }
+                }
+                c.fill(before, with: .color(Ink.green))
+                c.fill(after, with: .color(Ink.grey))
             }
-            c.fill(before, with: .color(Ink.green))
-            c.fill(after, with: .color(Ink.grey))
+        }
+        // where something was cut out: a thin line and a mark in the ruler
+        for cut in player.edits.cuts {
+            let px = x(Double(cut))
+            guard px >= -1 && px <= w + 1 else { continue }
+            let q = min(max(px, 0), w - 1)
+            c.stroke(Path { p in p.move(to: CGPoint(x: q, y: top)); p.addLine(to: CGPoint(x: q, y: size.height)) }, with: .color(Ink.red.opacity(0.8)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            c.fill(Path { p in p.move(to: CGPoint(x: q - 5, y: top - 8)); p.addLine(to: CGPoint(x: q + 5, y: top - 8)); p.addLine(to: CGPoint(x: q, y: top)); p.closeSubpath() }, with: .color(Ink.red))
         }
         if played >= 0 && played <= w + 1 {
             c.fill(Path(CGRect(x: min(played, w - 1.5), y: 0, width: 1.5, height: size.height)), with: .color(.white))
-        }
-        if let d = drag, !d.select {
-            c.fill(Path(CGRect(x: min(max(0, x(d.to)), w - 1), y: 0, width: 1, height: size.height)), with: .color(.white.opacity(0.6)))
         }
     }
 }
@@ -145,11 +215,13 @@ struct ScrollStrip: View {
     }
 }
 
-/// the mouse and the trackpad on the waveform: click, drag, scroll (up and down zooms, sideways scrolls), pinch
+/// the mouse and the trackpad on the waveform: press, drag, pointer, scroll (up and down zooms, sideways scrolls), pinch
 struct WaveMouse: NSViewRepresentable {
     let down: (CGFloat, CGFloat, Bool) -> Void
     let moved: (CGFloat) -> Void
     let up: (CGFloat) -> Void
+    /// the pointer's place (nil: gone); returns true over a selection edge
+    let hover: (CGPoint?) -> Bool
     let zoomBy: (Double, CGFloat) -> Void
     let scrollBy: (CGFloat) -> Void
 
@@ -158,9 +230,18 @@ struct WaveMouse: NSViewRepresentable {
         override var isFlipped: Bool { true }
         override var mouseDownCanMoveWindow: Bool { false }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+        }
         private func at(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
+        private func point(_ e: NSEvent) { let edge = h?.hover(at(e)) ?? false; (edge ? NSCursor.resizeLeftRight : NSCursor.arrow).set() }
+        override func mouseMoved(with e: NSEvent) { point(e) }
+        override func mouseEntered(with e: NSEvent) { point(e) }
+        override func mouseExited(with e: NSEvent) { _ = h?.hover(nil); NSCursor.arrow.set() }
         override func mouseDown(with e: NSEvent) { let p = at(e); h?.down(p.x, p.y, e.modifierFlags.contains(.shift)) }
-        override func mouseDragged(with e: NSEvent) { h?.moved(at(e).x) }
+        override func mouseDragged(with e: NSEvent) { _ = h?.hover(at(e)); h?.moved(at(e).x) }
         override func mouseUp(with e: NSEvent) { h?.up(at(e).x) }
         override func scrollWheel(with e: NSEvent) {
             let k: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 10

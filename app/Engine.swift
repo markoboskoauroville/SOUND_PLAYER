@@ -30,6 +30,7 @@ final class Engine {
     let offline: Bool
     private var file: AVAudioFile?
     private(set) var plan: Plan?
+    private var list = EditList(length: 0)
     private var generation = 0
     private var manual = false
     var volume: Float = 1 { didSet { engine.mainMixerNode.outputVolume = volume } }
@@ -62,16 +63,17 @@ final class Engine {
         applySpeed()
     }
 
-    /// plays from `p.start`; also the way to seek and to change the loop while playing
-    func play(_ p: Plan) throws {
+    /// plays the edited sound from `p.start` (timeline frames); also the way to seek and to change the loop while playing
+    func play(_ p: Plan, _ edits: EditList? = nil) throws {
         guard let f = file else { return }
         generation += 1
         let gen = generation
         node.stop()
         plan = p
+        list = edits ?? EditList(length: f.length)
         if !engine.isRunning { engine.prepare(); try engine.start() }
-        if p.first > 0 {
-            node.scheduleSegment(f, startingFrame: p.start, frameCount: AVAudioFrameCount(p.first), at: nil, completionHandler: nil)
+        for s in list.pieces(p.start..<(p.start + max(0, p.first))) {
+            node.scheduleSegment(f, startingFrame: s.lowerBound, frameCount: AVAudioFrameCount(s.upperBound - s.lowerBound), at: nil, completionHandler: nil)
         }
         if let l = p.loop, !l.isEmpty {
             // at least two seconds and two repeats are always waiting, so the loop has no gap
@@ -82,9 +84,13 @@ final class Engine {
     }
 
     private func queue(_ f: AVAudioFile, _ l: Range<Int64>, _ gen: Int) {
-        node.scheduleSegment(f, startingFrame: l.lowerBound, frameCount: AVAudioFrameCount(l.count), at: nil,
-                             completionCallbackType: .dataConsumed) { [weak self] _ in
-            DispatchQueue.main.async { guard let self = self, gen == self.generation else { return }; self.queue(f, l, gen) }
+        let pieces = list.pieces(l)
+        for (i, s) in pieces.enumerated() {
+            let n = AVAudioFrameCount(s.upperBound - s.lowerBound)
+            if i < pieces.count - 1 { node.scheduleSegment(f, startingFrame: s.lowerBound, frameCount: n, at: nil, completionHandler: nil); continue }
+            node.scheduleSegment(f, startingFrame: s.lowerBound, frameCount: n, at: nil, completionCallbackType: .dataConsumed) { [weak self] _ in
+                DispatchQueue.main.async { guard let self = self, gen == self.generation else { return }; self.queue(f, l, gen) }
+            }
         }
     }
 
