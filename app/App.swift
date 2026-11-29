@@ -6,7 +6,7 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-let VERSION = 8
+let VERSION = 9
 let APP_NAME = "Sound Player (Mantra)"
 let RELEASES = URL(string: "https://github.com/markoboskoauroville/SOUND_PLAYER/releases/latest")!
 
@@ -33,9 +33,10 @@ struct Root: View {
             Footer()
         }
         .padding(.horizontal, 16).padding(.bottom, 12)
-        .ignoresSafeArea(.container, edges: .top)          // the top row sits in the hidden title bar, beside the traffic lights
         .frame(minWidth: 640, idealWidth: 820, maxWidth: .infinity, minHeight: 580, idealHeight: 620, maxHeight: .infinity)
         .background(Ink.ground)
+        // after the frame: the whole window is the page, the top row sits in the hidden title bar beside the traffic lights
+        .ignoresSafeArea(.container, edges: .top)
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Ink.green, lineWidth: dropping ? 3 : 0).padding(2))
         .environment(\.colorScheme, .dark)
         .focusEffectDisabled()
@@ -570,9 +571,12 @@ enum Main {
             } catch { print(error); return false }
         }
         let v = NSHostingView(rootView: Root(p: p))
+        v.sizingOptions = []
         v.frame = NSRect(x: 0, y: 0, width: w, height: h)
-        let win = NSWindow(contentRect: v.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        win.contentView = v                                  // never ordered in
+        // the same kind of window as the real one (its title bar's safe area changes the layout), never ordered in
+        let win = NSWindow(contentRect: v.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+        win.titleVisibility = .hidden; win.titlebarAppearsTransparent = true
+        win.contentView = v
         v.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.5))
         guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return false }

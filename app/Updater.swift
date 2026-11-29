@@ -31,7 +31,9 @@ enum Updater {
             let found = findAndDownload()
             DispatchQueue.main.async {
                 busy = false
-                if let (v, app, notes) = found { ask(version: v, newApp: app, notes: notes) }
+                // the question is asked from the run loop, not from inside this main-queue block: a modal dialog opened
+                // in the block would hold back everything else queued on the main queue (a file stayed "opening…")
+                if let (v, app, notes) = found { RunLoop.main.perform { ask(version: v, newApp: app, notes: notes) } }
                 else if manual { tell("\(APP_NAME) v\(VERSION) is the newest version.") }
             }
         }
