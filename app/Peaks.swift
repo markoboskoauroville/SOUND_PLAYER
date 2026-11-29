@@ -15,7 +15,7 @@ final class Peaks: ObservableObject {
 
     init(channels: Int) {
         self.channels = channels
-        levels = Array(repeating: Array(repeating: [Float](), count: Self.depth), count: max(0, channels))
+        levels = Array(repeating: Array(repeating: [Float](), count: Self.depth), count: Swift.max(0, channels))
     }
 
     func cancel() { lock.lock(); cancelled = true; lock.unlock() }
