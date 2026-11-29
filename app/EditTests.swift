@@ -70,20 +70,45 @@ enum EditTests {
          AVLinearPCMIsFloatKey: float, AVLinearPCMIsBigEndianKey: big, AVLinearPCMIsNonInterleaved: false]
     }
 
-    static func le(_ v: UInt64, _ n: Int) -> Data { Data((0..<n).map { UInt8((v >> (8 * $0)) & 255) }) }
-    static func chunk(_ id: String, _ body: Data) -> Data { Data(id.utf8) + le(UInt64(body.count), 4) + body + Data(count: body.count & 1) }
+    static func le(_ v: UInt64, _ n: Int) -> Data {
+        var d = Data()
+        for i in 0..<n { d.append(UInt8((v >> UInt64(8 * i)) & 255)) }
+        return d
+    }
+    static func join(_ parts: [Data]) -> Data {
+        var d = Data()
+        for p in parts { d.append(p) }
+        return d
+    }
+    static func text(_ s: String) -> Data { Data(s.utf8) }
+    static func chunk(_ id: String, _ body: Data) -> Data {
+        let size: Data = le(UInt64(body.count), 4)
+        let pad = Data(count: body.count & 1)
+        return join([text(id), size, body, pad])
+    }
+    static func cuePoint(_ id: UInt64, _ at: UInt64) -> Data {
+        let place: Data = le(at, 4)
+        return join([le(id, 4), place, text("data"), le(0, 8), place])
+    }
 
     /// a 24-bit WAV written byte by byte, with a broadcast extension, cue points, a chunk of its own and a list after it
     static func broadcast(_ url: URL) throws {
         var samples = Data()
-        for i in 0..<frames { for c in 0..<2 { samples.append(le(UInt64(bitPattern: Int64(value(i, c) * 8_000_000)), 3)) } }
+        for i in 0..<frames {
+            for c in 0..<2 {
+                let v = Int64(value(i, c) * 8_000_000)
+                samples.append(le(UInt64(bitPattern: v), 3))
+            }
+        }
         var bext = Data(count: 602)
         bext.replaceSubrange(338..<346, with: le(5000, 8))
-        func point(_ id: UInt64, _ at: UInt64) -> Data { le(id, 4) + le(at, 4) + Data("data".utf8) + le(0, 8) + le(at, 4) }
-        let fmt = le(1, 2) + le(2, 2) + le(48000, 4) + le(288000, 4) + le(6, 2) + le(24, 2)
-        let body = Data("WAVE".utf8) + chunk("fmt ", fmt) + chunk("bext", bext) + chunk("cue ", le(2, 4) + point(1, 500) + point(2, 50000))
-            + chunk("xyzz", Data("odd".utf8)) + chunk("data", samples) + chunk("LIST", Data("INFOINAM".utf8) + le(5, 4) + Data("Raga\0\0".utf8))
-        try (Data("RIFF".utf8) + le(UInt64(body.count), 4) + body).write(to: url)
+        let fmt: Data = join([le(1, 2), le(2, 2), le(48000, 4), le(288000, 4), le(6, 2), le(24, 2)])
+        let cue: Data = join([le(2, 4), cuePoint(1, 500), cuePoint(2, 50000)])
+        let list: Data = join([text("INFOINAM"), le(5, 4), text("Raga"), le(0, 2)])
+        let body: Data = join([text("WAVE"), chunk("fmt ", fmt), chunk("bext", bext), chunk("cue ", cue),
+                               chunk("xyzz", text("odd")), chunk("data", samples), chunk("LIST", list)])
+        let size: Data = le(UInt64(body.count), 4)
+        try join([text("RIFF"), size, body]).write(to: url)
     }
 
     static func run(_ report: @escaping (String, Bool, String) -> Void) {
@@ -103,11 +128,17 @@ enum EditTests {
         check("source places", e.place(ofSource: 30001).at == 19000 && e.place(ofSource: 25000).kept == false && e.place(ofSource: 25000).at == 19000)
         check("pieces across a cut", e.pieces(18990..<19010) == [19990..<20000, 30001..<30011], "")
         check("a new list is unchanged", !EditList(length: 10).changed && e.changed, "")
-        let sine = (0..<48000).map { Float(sin(2 * Double.pi * 100 * Double($0) / 48000 + 0.3)) }
+        let sine: [Float] = (0..<48000).map { (i: Int) -> Float in
+            let phase: Double = 2.0 * Double.pi * 100.0 * Double(i) / 48000.0 + 0.3
+            return Float(sin(phase))
+        }
         let sel: Range<Int64> = 1111..<9999
         let z = ZeroSnap.apply(sel, length: 48000, rate: 48000) { r in Array(sine[Int(r.lowerBound)..<Int(r.upperBound)]) }
-        check("zero snap stays inside the selection", z.lowerBound >= sel.lowerBound && z.upperBound <= sel.upperBound
-              && sine[Int(z.lowerBound) - 1] * sine[Int(z.lowerBound)] <= 0 && sine[Int(z.upperBound) - 1] * sine[Int(z.upperBound)] <= 0, "\(z)")
+        let inside = z.lowerBound >= sel.lowerBound && z.upperBound <= sel.upperBound
+        let lo = Int(z.lowerBound), hi = Int(z.upperBound)
+        let atStart: Float = sine[lo - 1] * sine[lo]
+        let atEnd: Float = sine[hi - 1] * sine[hi]
+        check("zero snap stays inside the selection", inside && atStart <= 0 && atEnd <= 0, "\(z)")
         let whole = ZeroSnap.apply(0..<48000, length: 48000, rate: 48000) { r in Array(sine[Int(r.lowerBound)..<Int(r.upperBound)]) }
         check("zero snap leaves the ends of the sound", whole == 0..<48000, "\(whole)")
 
@@ -161,8 +192,9 @@ enum EditTests {
                 return d.subdata(in: Int(c.offset)..<Int(c.offset + c.size))
             }
             check("chunks in their order", newFile.chunks.map { $0.id } == oldFile.chunks.map { $0.id }, "\(newFile.chunks.map { $0.id })")
-            check("own chunk and list untouched", body(new, newFile, "xyzz") == body(old, oldFile, "xyzz") && body(new, newFile, "LIST") == body(old, oldFile, "LIST")
-                  && body(new, newFile, "fmt ") == body(old, oldFile, "fmt "), "")
+            var same = true
+            for id in ["xyzz", "LIST", "fmt "] where body(new, newFile, id) != body(old, oldFile, id) { same = false }
+            check("own chunk and list untouched", same, "")
             check("sample bytes identical", body(new, newFile, "data") == cut(body(old, oldFile, "data"), 6), "")
             let bext = body(new, newFile, "bext")
             check("time reference moved by the cut start", bext.count == 602 && bext.subdata(in: 338..<346) == le(6000, 8), "")
@@ -218,7 +250,8 @@ enum EditTests {
             let short = EditList(length: try AVAudioFile(forReading: aac).length).removing(2000..<9000)
             var refused = false
             do { try Saver.save(s, short, to: aac, keep: keep) } catch { refused = true }
-            check("AAC is never overwritten", refused && (try Data(contentsOf: aac)) == bytes, "")
+            let aacNow = try Data(contentsOf: aac)
+            check("AAC is never overwritten", refused && aacNow == bytes, "")
             let wav = dir.appendingPathComponent("lossy (cut).wav")
             try Saver.save(s, short, to: wav, keep: keep)
             let before = try decode(aac, .pcmFormatFloat32), after = try decode(wav, .pcmFormatFloat32)
@@ -230,16 +263,21 @@ enum EditTests {
             try make(a, pcm(24), 24, float: false)
             let untouched = try Data(contentsOf: a)
             try Saver.save(try source(a), e, to: copy, keep: keep)
-            check("Save As leaves the source", try Data(contentsOf: a) == untouched && decode(copy, .pcmFormatInt32).0 == cut(decode(a, .pcmFormatInt32).0, 8), "")
+            let sourceNow = try Data(contentsOf: a)
+            let copied = try decode(copy, .pcmFormatInt32).0
+            let whole = try decode(a, .pcmFormatInt32).0
+            check("Save As leaves the source", sourceNow == untouched && copied == cut(whole, 8), "")
             // failures harm nothing
             var failed = false
             do { try Saver.save(try source(a), e, to: a, keep: { _ in throw SaveError("no Trash here") }) } catch { failed = true }
-            check("no Trash: nothing replaced", failed && (try Data(contentsOf: a)) == untouched, "")
+            let afterNoTrash = try Data(contentsOf: a)
+            check("no Trash: nothing replaced", failed && afterNoTrash == untouched, "")
             let stale = try source(a)
             try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 100)], ofItemAtPath: a.path)
             failed = false
             do { try Saver.save(stale, e, to: a, keep: keep) } catch { failed = true }
-            check("changed on disk: nothing written", failed && (try Data(contentsOf: a)) == untouched, "")
+            let afterStale = try Data(contentsOf: a)
+            check("changed on disk: nothing written", failed && afterStale == untouched, "")
             let left = try fm.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix(".soundplayer") }
             check("no temporary file left", left.isEmpty, "\(left)")
 
