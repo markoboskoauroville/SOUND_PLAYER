@@ -276,9 +276,9 @@ enum EditTests {
             var want = before.0; want.removeSubrange(2000 * before.1..<9000 * before.1)
             // two separate decodings of AAC need not agree to the last bit: compared as sound
             let x = floats(after.0), y = floats(want)
-            var worst: Float = 0
-            for i in 0..<min(x.count, y.count) { worst = max(worst, abs(x[i] - y[i])) }
-            check("Save As WAV from AAC: the decoded samples", x.count == y.count && worst < 0.001, "worst \(worst)")
+            var apart: Float = 0
+            for i in 0..<min(x.count, y.count) { apart = max(apart, abs(x[i] - y[i])) }
+            check("Save As WAV from AAC: the decoded samples", x.count == y.count && apart < 0.001, "worst \(apart)")
 
             // Save As keeps the source
             let a = dir.appendingPathComponent("source.wav"), copy = dir.appendingPathComponent("copy.wav")

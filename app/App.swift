@@ -6,7 +6,7 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-let VERSION = 7
+let VERSION = 8
 let APP_NAME = "Sound Player (Mantra)"
 let RELEASES = URL(string: "https://github.com/markoboskoauroville/SOUND_PLAYER/releases/latest")!
 
